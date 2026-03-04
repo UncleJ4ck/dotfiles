@@ -6,13 +6,11 @@ configuration{
   show-icons: false;
   icon-theme: "Icons";
 
-  /* 2 rows x 3 columns (6 entries) */
-  lines: 2;
-  columns: 3;
+  lines: 6;
+  columns: 1;
   fixed-num-lines: true;
 
-  /* Enough height for icon + label */
-  eh: 3;
+  eh: 1;
 
   dpi: 100;
   click-to-exit: true;
