@@ -62,3 +62,7 @@ walls/.cache/
 
 # built Hyprland plugin binaries (rebuilt from source, ABI-locked, do not version)
 hyprland/.config/hypr/plugins/*.so
+
+# Claude Code artifacts, never publish
+.claude/
+**/.claude/
