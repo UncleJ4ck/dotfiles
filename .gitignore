@@ -66,3 +66,6 @@ hyprland/.config/hypr/plugins/*.so
 # Claude Code artifacts, never publish
 .claude/
 **/.claude/
+.serena/
+mitm_mcp_traffic.db
+*.db
