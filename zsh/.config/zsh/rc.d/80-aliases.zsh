@@ -296,6 +296,6 @@ alias starshiprc='${EDITOR:-nvim} ~/.config/matugen/templates/shell/starship.tom
 alias kittyrc='${EDITOR:-nvim} ~/.config/kitty/kitty.conf'
 alias hyprrc='${EDITOR:-nvim} ~/.config/hypr/'
 alias hypridlerc='${EDITOR:-nvim} ~/.config/hypr/hypridle.conf'
-alias hyprbinds='${EDITOR:-nvim} ~/.config/hypr/conf.d/keybinds.conf'
+alias hyprbinds='${EDITOR:-nvim} ~/.config/hypr/modules/keybinds.lua'
 alias waybarrc='${EDITOR:-nvim} ~/.config/waybar/'
 alias rofirc='${EDITOR:-nvim} ~/.config/rofi/'

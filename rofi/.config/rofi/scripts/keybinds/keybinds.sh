@@ -75,7 +75,7 @@ build_hypr_list() {
       (if ($m%128)>=64 then "SUPER" else empty end)
     ] as $mods |
     [ (.submap//""), ($mods|join(" ")), .key, ((.keycode//0)|tostring),
-      (.description//""), (.dispatcher//""), (.arg//"") ] | join($d)
+      (.description//""), (.dispatcher//""), (.arg//""), ($m|tostring) ] | join($d)
   ' | awk -F"$DELIM" -v delim="$DELIM" -v cache="$KEYMAP_CACHE" '
   BEGIN {
     while((getline < cache) > 0) { split($0,p,"\t"); if(p[1]!="") map[p[1]]=p[2] }
@@ -83,7 +83,8 @@ build_hypr_list() {
   }
   function esc(s) { gsub(/&/,"&amp;",s); gsub(/</,"&lt;",s); gsub(/>/,"&gt;",s); return s }
   {
-    submap=$1; mods=$2; key=$3; code=int($4); desc=$5; disp=$6; arg=$7
+    submap=$1; mods=$2; key=$3; code=int($4); desc=$5; disp=$6; arg=$7; modmask=$8
+    rawkey=key
     if(disp == "") next
     if(key !~ /^mouse:/ && code > 0 && (code in map)) key=map[code]
     key = toupper(key)
@@ -113,7 +114,9 @@ build_hypr_list() {
       action = sprintf("<span weight=\"bold\" foreground=\"#f38ba8\">[%s]</span> %s", toupper(submap), action)
     }
 
-    printf "%s %s  %s%s%s%s%s\n", icon, display_key, action, delim, disp, delim, arg
+    # The trailing fields are what keybinds.run looks a bind up by: the key as
+    # Hyprland reports it, before the keymap and toupper rewrites above.
+    printf "%s %s  %s%s%s%s%s%s%s\n", icon, display_key, action, delim, modmask, delim, rawkey, delim, submap
   }' | sort -t"$DELIM" -k1,1 -u
 }
 
@@ -167,7 +170,7 @@ case "$SOURCE" in
     ;;
   all)
     # Both sources in one searchable list. Hyprland rows stay executable (they
-    # carry the trailing dispatcher/arg fields); Kitty rows are informational.
+    # carry the trailing modmask/key/submap fields); Kitty rows are informational.
     LIST=$(printf '%s\n%s\n' "$(build_hypr_list)" "$(build_kitty_list)")
     PROMPT="Keybinds"
     ;;
@@ -179,15 +182,30 @@ SELECTED=$(printf '%s\n' "$LIST" |
   rofi -dmenu -i -matching normal -markup-rows -p "$PROMPT" \
     -config "$MENU_CONFIG" -format s) || exit 0
 
+# A Lua string literal made only of \ddd escapes, so no byte of the value reaches
+# the Lua parser as code. It also keeps "/" out of the request: the hyprctl client
+# routes on substrings like "/notify" and "/dispatch" anywhere in its arguments.
+lua_str() {
+  local b out=''
+  for b in $(printf '%s' "$1" | od -An -v -tu1); do
+    printf -v out '%s\\%03d' "$out" "$b"
+  done
+  printf '"%s"' "$out"
+}
+
+# Lua mode has no string form of a dispatch, and `hyprctl -j binds` only names the
+# dispatcher, so the pick is re-run by the triple modules/keybinds.lua registered
+# it under. package.loaded, not require: require executes the module again when
+# the name is not cached, registering every bind a second time.
+keybind_run_call() {
+  printf 'package.loaded["modules.keybinds"].run(%s, %s, %s)' "$1" "$(lua_str "$2")" "$(lua_str "$3")"
+}
+
 # Only Hyprland binds are executable, in hypr or all mode. A Hyprland row carries
-# the trailing DELIM dispatcher/arg fields; a Kitty row does not, so a Kitty pick
-# in all-mode falls through without dispatching.
+# the trailing DELIM modmask/key/submap fields; a Kitty row does not, so a Kitty
+# pick in all-mode falls through without running anything.
 if [[ ("$SOURCE" == "hypr" || "$SOURCE" == "all") && -n "$SELECTED" ]]; then
-  IFS="$DELIM" read -r _ disp arg <<< "$SELECTED"
-  [[ -n "${disp:-}" ]] || exit 0
-  if [[ -n "${arg:-}" ]]; then
-    exec hyprctl dispatch "$disp" "$arg"
-  else
-    exec hyprctl dispatch "$disp"
-  fi
+  IFS="$DELIM" read -r _ modmask key submap <<< "$SELECTED"
+  [[ "${modmask:-}" =~ ^[0-9]+$ ]] || exit 0
+  exec hyprctl eval "$(keybind_run_call "$modmask" "$key" "$submap")"
 fi

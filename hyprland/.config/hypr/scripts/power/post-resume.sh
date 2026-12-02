@@ -7,8 +7,9 @@
 sleep 2
 
 # Turn DPMS on — retry with increasing wait (DRM may still be settling)
+# hl.dsp.dpms defaults to toggle, so every call below names its action.
 for i in 1 2 3 4 5; do
-  hyprctl dispatch dpms on 2>/dev/null && break
+  hyprctl dispatch 'hl.dsp.dpms({ action = "on" })' 2>/dev/null && break
   sleep 0.5
 done
 
@@ -21,9 +22,9 @@ disabled_count=$(hyprctl monitors -j 2>/dev/null | jq \
   '[.[] | select(.disabled == true and .name != $lid)] | length' \
   2>/dev/null || echo 0)
 if [[ "$disabled_count" =~ ^[0-9]+$ ]] && (( disabled_count > 0 )); then
-  hyprctl dispatch dpms off 2>/dev/null || true
+  hyprctl dispatch 'hl.dsp.dpms({ action = "off" })' 2>/dev/null || true
   sleep 0.3
-  hyprctl dispatch dpms on 2>/dev/null || true
+  hyprctl dispatch 'hl.dsp.dpms({ action = "on" })' 2>/dev/null || true
   sleep 0.5
 fi
 

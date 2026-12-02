@@ -10,8 +10,10 @@ done
 lid_closed=0
 grep -q closed /proc/acpi/button/lid/*/state 2>/dev/null && lid_closed=1
 mkdir -p ~/.cache/hypr
+# hl.monitor merges into an existing rule for the same output instead of
+# replacing it, so the enable branch states disabled = false outright.
 if (( lid_closed || ext >= LID_DISABLE_AT )); then
-  echo "monitor = eDP-1, disable" > ~/.cache/hypr/lid-preboot.conf
+  echo 'hl.monitor({ output = "eDP-1", disabled = true })' > ~/.cache/hypr/lid-preboot.lua
 else
-  echo "monitor = eDP-1, preferred, auto, 1" > ~/.cache/hypr/lid-preboot.conf
+  echo 'hl.monitor({ output = "eDP-1", mode = "preferred", position = "auto", scale = 1, disabled = false })' > ~/.cache/hypr/lid-preboot.lua
 fi
