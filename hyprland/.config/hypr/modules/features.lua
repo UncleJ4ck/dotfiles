@@ -10,7 +10,17 @@ local bind = require("modules.keybinds").bind
 -- would move only the one under the cursor.
 hl.gesture({ fingers = 3, direction = "left", action = function() ws.cycle(1) end })
 hl.gesture({ fingers = 3, direction = "right", action = function() ws.cycle(-1) end })
-hl.gesture({ fingers = 3, direction = "up", action = "special", workspace_name = "magic" })
+-- up opens the scratchpad, down closes whichever special workspace is open; the
+-- built-in "special" action is a toggle, so down would have had nothing to undo
+local function scratch_show()
+    if not hl.get_active_special_workspace() then hl.dispatch(hl.dsp.workspace.toggle_special("magic")) end
+end
+local function scratch_hide()
+    local w = hl.get_active_special_workspace()
+    if w then hl.dispatch(hl.dsp.workspace.toggle_special((w.name:gsub("^special:", "")))) end
+end
+hl.gesture({ fingers = 3, direction = "up", action = scratch_show })
+hl.gesture({ fingers = 3, direction = "down", action = scratch_hide })
 -- held SUPER so a plain pinch still reaches the browser
 hl.gesture({ fingers = 2, direction = "pinch", mods = "SUPER", action = "cursor_zoom", zoom_level = 1, mode = "live" })
 
@@ -36,3 +46,5 @@ bind("SUPER + ALT + G", function()
     })
     hl.notification.create({ text = "Performance mode on (SUPER+ALT+G to leave)", timeout = 2500, icon = "ok" })
 end, { description = "Performance mode: no animations, blur, shadows, gaps" })
+
+return { scratch_show = scratch_show, scratch_hide = scratch_hide }
