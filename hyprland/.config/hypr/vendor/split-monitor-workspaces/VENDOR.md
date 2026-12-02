@@ -19,5 +19,7 @@ or object; a table now fails with "expected a workspace object or selector"
 the call in do_workspace (:47) but missed this one in do_cycle_workspaces, so
 cycling with link_monitors leaves every non-focused monitor where it was.
 
+Upstream: issue zjeffer/split-monitor-workspaces#314, fix PR #315 (same one line).
+
 Updating: replace lua/ with a newer upstream checkout; drop the patch once the
 upstream fix is in the pinned commit.
