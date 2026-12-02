@@ -270,7 +270,9 @@ update_hyprland() {
     return 0
   }
 
-  file="$home/.config/hypr/hyprland.conf"
+  # Hyprland 0.57 reads only Lua; the keyboard lives in the input table of
+  # modules/input.lua, where values are quoted strings and fields end in commas.
+  file="$home/.config/hypr/modules/input.lua"
   [[ -f "$file" ]] || {
     warn "hyprland: $file not found (skip)"
     return 0
@@ -292,11 +294,14 @@ variant = os.environ.get("KB_VARIANT","").strip()
 options = os.environ.get("KB_OPTIONS","").strip()
 with open(path, "r", encoding="utf-8") as f:
     lines = f.readlines()
+def lua_str(val: str) -> str:
+    return '"' + val.replace("\\", "\\\\").replace('"', '\\"') + '"'
 def upd_line(line: str, key: str, val: str):
     if not val: return line, False
-    if re.match(rf'^\s*{re.escape(key)}\s*=', line):
-        indent = re.match(r'^(\s*)', line).group(1)
-        return f"{indent}{key} = {val}\n", True
+    m = re.match(rf'^(\s*){re.escape(key)}(\s*)=', line)
+    if m:
+        # keep the column the file aligns its = signs to
+        return f"{m.group(1)}{key}{m.group(2)}= {lua_str(val)},\n", True
     return line, False
 found_layout = found_variant = found_options = False
 new = []
@@ -311,11 +316,11 @@ if need_insert:
     inserted = False
     for line in new:
         out.append(line)
-        if not inserted and re.match(r'^\s*input\s*\{', line):
-            indent = re.match(r'^(\s*)', line).group(1) + "  "
-            if layout and not found_layout: out.append(f"{indent}kb_layout = {layout}\n")
-            if variant and not found_variant: out.append(f"{indent}kb_variant = {variant}\n")
-            if options and not found_options: out.append(f"{indent}kb_options = {options}\n")
+        if not inserted and re.match(r'^\s*input\s*=\s*\{', line):
+            indent = re.match(r'^(\s*)', line).group(1) + "    "
+            if layout and not found_layout: out.append(f"{indent}kb_layout = {lua_str(layout)},\n")
+            if variant and not found_variant: out.append(f"{indent}kb_variant = {lua_str(variant)},\n")
+            if options and not found_options: out.append(f"{indent}kb_options = {lua_str(options)},\n")
             inserted = True
     new = out
 s = "".join(new)

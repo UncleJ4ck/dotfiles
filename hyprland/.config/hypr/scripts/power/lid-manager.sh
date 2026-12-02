@@ -15,6 +15,10 @@ REBIND_GUARD="${XDG_RUNTIME_DIR:-/tmp}/hypr-lid-manager.rebinding"
 GUARD_TTL=12  # seconds a fresh guard suppresses self-inflicted monitor events
 RECOVERY_COOLDOWN=3   # after a pass, swallow dock enumeration flaps for this long
 RECOVERY_LOG="${XDG_RUNTIME_DIR:-/tmp}/hypr-lid-manager.log"
+# Workspace groups live in Lua (~/.config/hypr/modules/workspaces.lua) since
+# split-monitor-workspaces has no working 0.57 C++ build. `hyprctl eval` runs in
+# the config's Lua state, where require hands back the instance the config loaded.
+WS='require("modules.workspaces")'
 
 lid_is_open() {
   ! grep -q closed /proc/acpi/button/lid/*/state 2>/dev/null
@@ -63,22 +67,33 @@ manage_lid() {
   # Enable eDP-1 if: no externals at all (dock absent — avoid zero-display blackout)
   # OR lid is open with room for it (ext < LID_DISABLE_AT).
   # Disable otherwise (lid closed with externals present, or CRTC limit reached).
+  # hl.monitor merges into the existing rule for the output rather than
+  # replacing it like `keyword monitor` did, so a disable from an earlier pass
+  # would survive an enable that leaves out disabled = false.
+  local rule
   if (( ext == 0 )) || { lid_is_open && (( ext < LID_DISABLE_AT )); }; then
-    hyprctl keyword monitor "$LID,preferred,auto,1" >/dev/null 2>&1
+    rule="hl.monitor({ output = \"$LID\", mode = \"preferred\", position = \"auto\", scale = 1, disabled = false })"
   else
-    hyprctl keyword monitor "$LID,disable" >/dev/null 2>&1
+    rule="hl.monitor({ output = \"$LID\", disabled = true })"
   fi
+
+  # Every reload rebuilds monitor rules from config, and the monitors module
+  # takes eDP-1 from lid-preboot.lua. Persisting the decision there first keeps
+  # the reload fix_monitor_priority triggers (or a theme reload) from putting
+  # eDP-1 back in its boot-time state.
+  mkdir -p "$HOME/.cache/hypr"
+  printf '%s\n' "$rule" > "$HOME/.cache/hypr/lid-preboot.lua"
+  hyprctl eval "$rule" >/dev/null 2>&1
 
   wait_for_monitor_settle "$before"
 }
 
 consolidate_windows() {
-  # Read workspace count from plugin config (fallback to 9).
-  # jq can emit the literal string "null" if the field is missing, which
+  # Read the group size from modules/workspaces.lua (fallback to 9).
+  # A failed lookup prints "nil" or an error instead of a number, which
   # crashes (( count <= 0 )) under set -e.  Validate strictly numeric.
   local count
-  count=$(hyprctl getoption plugin:split-monitor-workspaces:count -j 2>/dev/null \
-    | jq -r '.int // empty' 2>/dev/null) || count=""
+  count=$(hyprctl repl "$WS.count" 2>/dev/null) || count=""
   [[ "$count" =~ ^[0-9]+$ ]] || count=9
   (( count == 0 )) && count=9
 
@@ -93,13 +108,15 @@ consolidate_windows() {
   jq -e 'type == "array"' <<< "$cli_json" >/dev/null 2>&1 || return 0
   jq -e 'type == "array"' <<< "$ws_json"  >/dev/null 2>&1 || return 0
 
-  # Single jq pass: find orphaned windows, emit hyprctl --batch commands
-  local batch
-  batch=$(jq -r --argjson count "$count" \
+  # Single jq pass: find orphaned windows, emit one Lua chunk for a single
+  # hyprctl eval. Each move sits in its own pcall, so a window that closed in
+  # the meantime fails alone instead of aborting the rest, as under --batch.
+  local moves
+  moves=$(jq -r --argjson count "$count" \
     --argjson mon_json "$mon_json" \
     --argjson ws_json "$ws_json" '
     # Active monitor names as lookup object
-    ($mon_json | map(.name) | INDEX(.; .)) as $active |
+    ($mon_json | map(.name) | INDEX(.[]; .)) as $active |
     # workspace_id → monitor_name map
     ($ws_json | map({(.id | tostring): .monitor}) | add // {}) as $ws_map |
     # For each client on a positive workspace whose monitor is gone
@@ -110,19 +127,19 @@ consolidate_windows() {
       ($ws_map[$wid | tostring] // "") as $ws_mon |
       select($ws_mon == "" or ($active[$ws_mon] | not)) |
       (($wid - 1) % $count + 1) as $group |
-      "dispatch movetoworkspacesilent \($group),address:\($addr)"
-    ] | join("; ")
+      "pcall(hl.dispatch, hl.dsp.window.move({ window = \"address:\($addr)\", workspace = \"\($group)\", follow = false }))"
+    ] | join("\n")
   ' <<< "$cli_json" 2>/dev/null) || return 0
 
-  # Execute batch (empty = no orphans)
-  [[ -n "$batch" ]] && hyprctl --batch "$batch" >/dev/null 2>&1 || true
+  # Execute the moves (empty = no orphans)
+  [[ -n "$moves" ]] && hyprctl eval "$moves" >/dev/null 2>&1 || true
 }
 
 fix_monitor_priority() {
-  # Sets PRIORITY_WRITTEN=1 if config was written (inotify reload triggered).
+  # Sets PRIORITY_WRITTEN=1 if the priority file was written (config reloaded).
   # recover_workspaces checks this to avoid double reinitialization.
   PRIORITY_WRITTEN=0
-  local priority conf="$HOME/.config/hypr/conf.d/split-priority.conf"
+  local priority conf="$HOME/.cache/hypr/monitor-priority.lua"
 
   # Wait until the monitor list is stable — during hotplug cascades (dock
   # reconnect), monitors appear one at a time.  Writing the config too early
@@ -141,61 +158,44 @@ fix_monitor_priority() {
     sleep 0.3
   done
 
+  # Emits the whole Lua line, e.g. return { "eDP-1", "HDMI-A-1" }
   priority=$(hyprctl monitors -j 2>/dev/null | jq -r '
-    sort_by(.x) | [.[] | select(.name != "FALLBACK")] | .[].name
-  ' | paste -sd, 2>/dev/null) || return 0
+    sort_by(.x) | [.[] | select(.name != "FALLBACK") | .name]
+    | select(length > 0) | "return { " + (map(tojson) | join(", ")) + " }"
+  ' 2>/dev/null) || return 0
 
   [[ -z "$priority" ]] && return 0
 
   # Skip reload if priority hasn't changed (avoids event loop in daemon mode)
-  if [[ -f "$conf" ]] && grep -qF "monitor_priority = $priority" "$conf" 2>/dev/null; then
+  if [[ -f "$conf" ]] && grep -qxF "$priority" "$conf" 2>/dev/null; then
     return 0
   fi
 
-  # Write to config file — plugin only reads monitor_priority during config reload.
-  # Hyprland's inotify watcher will auto-reload the config when this file changes.
+  # workspaces.lua reads this file once per config load, and Hyprland's watcher
+  # only follows files reached through require(), so unlike split-priority.conf
+  # the write does not reload anything by itself: reload explicitly. The eDP-1
+  # decision survives it because manage_lid already wrote it to lid-preboot.lua.
   cat > "$conf" <<EOF
-# Auto-generated by lid-manager.sh — do not edit manually
-plugin {
-    split-monitor-workspaces {
-        monitor_priority = $priority
-    }
-}
+-- Auto-generated by lid-manager.sh, do not edit manually
+$priority
 EOF
-
-  # Inotify triggers the reload automatically. Wait for it to settle, then make
-  # sure split-monitor-workspaces survived. Only act if it actually got dropped,
-  # since hyprpm reload is slow and monitor changes are frequent.
-  #
-  # This used to prefer a hand-built .so under ~/.config/hypr/plugins and only
-  # fall back to hyprpm. That preference outlived its reason: the .so was built
-  # against libhyprutils.so.12, hyprutils moved to .so.13, and the load failed
-  # silently on every restore, taking the split-* dispatchers with it. hyprpm is
-  # the only mechanism now, so ask it directly.
-  sleep 0.8
-  if ! hyprctl plugins list 2>/dev/null | grep -qi 'split-monitor-workspaces'; then
-    hyprpm reload >/dev/null 2>&1 || true
-  fi
+  hyprctl reload >/dev/null 2>&1 || true
   PRIORITY_WRITTEN=1
 }
 
 recover_workspaces() {
-  # After hotplug, the plugin's persistent workspace flag can be lost.
-  # Toggling enable_persistent_workspaces off→on forces the plugin to
-  # reinitialize all persistent workspaces on the correct monitors.
+  # After hotplug, persistent workspaces can go missing from their monitors.
   # This does NOT generate monitoradded/monitorremoved events (safe in daemon loop).
   #
-  # Skip if fix_monitor_priority already wrote the config — the inotify
-  # reload from that write already reinitializes the plugin, and toggling
-  # on top of it would cause a double reinitialization race.
-  if [[ "${PRIORITY_WRITTEN:-0}" == "1" ]]; then
-    return 0
+  # Skip the reinit if fix_monitor_priority already reloaded: setup() on that
+  # reload mapped every present monitor, so reinit_persistent would only repeat it.
+  if [[ "${PRIORITY_WRITTEN:-0}" != "1" ]]; then
+    hyprctl eval "$WS.reinit_persistent()" >/dev/null 2>&1 || true
   fi
 
-  local opt="plugin:split-monitor-workspaces:enable_persistent_workspaces"
-  hyprctl keyword "$opt" 0 >/dev/null 2>&1 || true
-  sleep 0.3
-  hyprctl keyword "$opt" 1 >/dev/null 2>&1 || true
+  # After the reinit, so a monitor it just mapped no longer counts as rogue.
+  # Runs after a reload too: the old split-grabroguewindows step always did.
+  hyprctl eval "$WS.grab_rogue_windows()" >/dev/null 2>&1 || true
 }
 
 wait_for_all_monitors_active() {
@@ -224,16 +224,21 @@ rebind_secondary_outputs() {
   # off/on cycle was removed 2026-10-14: the fix memory shows it did NOT rescue
   # the DP on its own, so it only added a second black flash per screen at
   # connect. If DP-3 ever shows link-training pixel noise after a reconnect,
-  # one manual `hyprctl dispatch dpms off DP-3; dpms on DP-3` clears it.
+  # one manual dpms off/on of DP-3 clears it:
+  #   hyprctl dispatch 'hl.dsp.dpms({ monitor = "DP-3", action = "off" })'
+  #   hyprctl dispatch 'hl.dsp.dpms({ monitor = "DP-3", action = "on" })'
   # See ~/.claude/projects/-home-j4kuuu/memory/dell-wd25tb4-dock-dark-dp-fix.md
+  #
+  # The re-add must carry disabled = false: hl.monitor merges into the rule the
+  # disable just left behind, so without it the output stays disabled.
   local names m
   names=$(hyprctl monitors -j 2>/dev/null | jq -r \
     '[.[] | select(.name | startswith("DP-"))] | .[].name' 2>/dev/null) || return 0
   [[ -z "$names" ]] && return 0
   while IFS= read -r m; do
     [[ -e "/sys/class/drm/card0-$m" ]] || continue   # only card0 (NVIDIA) DPs
-    hyprctl keyword monitor "$m,disable" >/dev/null 2>&1 || true
-    hyprctl keyword monitor "$m,preferred,auto,1" >/dev/null 2>&1 || true
+    hyprctl eval "hl.monitor({ output = \"$m\", disabled = true })" >/dev/null 2>&1 || true
+    hyprctl eval "hl.monitor({ output = \"$m\", mode = \"preferred\", position = \"auto\", scale = 1, disabled = false })" >/dev/null 2>&1 || true
   done <<< "$names"
   sleep 0.5
 }
@@ -246,10 +251,8 @@ recover_after_change() {
   # 1. Consolidate orphaned windows (single-fetch, validated)
   consolidate_windows
 
-  # 2. Let the plugin fix workspace assignments
-  hyprctl dispatch split-grabroguewindows >/dev/null 2>&1 || true
-
-  # 3. Force-create all persistent workspaces across all monitors
+  # 2+3. Force-create all persistent workspaces across all monitors, then pull
+  #      windows sitting outside every mapped group onto the focused workspace
   recover_workspaces
 
   # 4. Wait for all monitors to be active before restarting waybar.

@@ -69,3 +69,6 @@ hyprland/.config/hypr/plugins/*.so
 .serena/
 mitm_mcp_traffic.db
 *.db
+
+# Hyprland 0.57 Lua migration workspace: backups, agent reports, audit tools (local only)
+hyprland/.config/hypr/migration/
